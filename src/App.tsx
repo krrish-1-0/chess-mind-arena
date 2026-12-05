@@ -1,20 +1,61 @@
-import React, { useState } from 'react';
-import { Brain, Crown, Grid2X2, Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Brain, Crown, Grid2X2, MessageSquare, Volume2, VolumeX } from 'lucide-react';
 import { ChessArena } from './components/chess/ChessArena';
 import { QuartoGame } from './components/mindgames/QuartoGame';
 import { OthelloGame } from './components/mindgames/OthelloGame';
+import { ChatRoom } from './components/chat/ChatRoom';
 import { sound } from './utils/sound';
+import { useSyncedState } from './utils/syncedStorage';
 
 type ActiveGame = 'chess' | 'quarto' | 'othello';
 
+interface AppPreferencesState {
+  activeGame: ActiveGame;
+  soundEnabled: boolean;
+}
+
+const DEFAULT_PREFS = (): AppPreferencesState => ({
+  activeGame: 'chess',
+  soundEnabled: true,
+});
+
+function isValidPrefs(candidate: unknown): candidate is AppPreferencesState {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const obj = candidate as Record<string, unknown>;
+  return (
+    (obj.activeGame === 'chess' ||
+      obj.activeGame === 'quarto' ||
+      obj.activeGame === 'othello') &&
+    typeof obj.soundEnabled === 'boolean'
+  );
+}
+
 export const App: React.FC = () => {
-  const [activeGame, setActiveGame] = useState<ActiveGame>('chess');
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const { state: prefs, setSyncedState: setPrefs } = useSyncedState<AppPreferencesState>(
+    'cma:app-prefs:v1',
+    DEFAULT_PREFS,
+    isValidPrefs
+  );
+
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const { activeGame, soundEnabled } = prefs;
+
+  useEffect(() => {
+    sound.enabled = soundEnabled;
+  }, [soundEnabled]);
+
+  const setActiveGame = (game: ActiveGame) => {
+    setPrefs((prev) => ({ ...prev, activeGame: game }));
+  };
 
   const toggleSound = () => {
-    const next = !soundEnabled;
-    sound.enabled = next;
-    setSoundEnabled(next);
+    setPrefs((prev) => {
+      const next = !prev.soundEnabled;
+      sound.enabled = next;
+      return { ...prev, soundEnabled: next };
+    });
   };
 
   return (
@@ -91,15 +132,44 @@ export const App: React.FC = () => {
             </button>
           </nav>
 
-          {/* Audio Toggle */}
-          <button
-            onClick={toggleSound}
-            className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-amber-300 hover:border-slate-700 transition-colors cursor-pointer shrink-0"
-            title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-            aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
-          </button>
+          {/* Sync Status, Chat Room & Audio Toggle */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div
+              className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-medium text-emerald-300"
+              title="Game progress & chat are saved in your browser and auto-refresh across all open tabs every 2 seconds"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Saved • Sync 2s</span>
+            </div>
+
+            <button
+              onClick={() => setChatOpen((o) => !o)}
+              className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                chatOpen
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                  : 'bg-slate-900 border-slate-800 text-slate-200 hover:text-amber-300 hover:border-slate-700'
+              }`}
+              title="Toggle Player Chat Room"
+              aria-label="Toggle Player Chat Room"
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span className="hidden sm:inline">Chat</span>
+              {!chatOpen && unreadCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold flex items-center justify-center shadow">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={toggleSound}
+              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-amber-300 hover:border-slate-700 transition-colors cursor-pointer"
+              title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -109,6 +179,14 @@ export const App: React.FC = () => {
         {activeGame === 'quarto' && <QuartoGame />}
         {activeGame === 'othello' && <OthelloGame />}
       </main>
+
+      {/* Live Synced Player Chat Room */}
+      <ChatRoom
+        activeGame={activeGame}
+        isOpen={chatOpen}
+        onClose={() => setChatOpen(false)}
+        onUnreadCountChange={setUnreadCount}
+      />
     </div>
   );
 };

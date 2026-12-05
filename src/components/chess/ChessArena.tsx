@@ -33,6 +33,7 @@ import {
   type ChessDifficulty,
 } from '../../engine/chessAI';
 import { sound } from '../../utils/sound';
+import { useSyncedState } from '../../utils/syncedStorage';
 
 type GameMode = 'ai' | '2p';
 
@@ -59,6 +60,72 @@ interface HistoryEntry {
   color: Color;
 }
 
+interface ChessSyncedState {
+  mode: GameMode;
+  playerColor: Color;
+  difficulty: ChessDifficulty;
+  theme: BoardThemeKey;
+  flipped: boolean;
+  showEvalBar: boolean;
+  timeControlId: string;
+  fen: string;
+  history: HistoryEntry[];
+  manualResult: {
+    winner: Color | 'draw';
+    reason: string;
+  } | null;
+  whiteTime: number;
+  blackTime: number;
+  clockRunning: boolean;
+  turnStartedAt: number | null;
+}
+
+const DEFAULT_CHESS_STATE = (): ChessSyncedState => ({
+  mode: 'ai',
+  playerColor: 'w',
+  difficulty: 'club',
+  theme: 'walnut',
+  flipped: false,
+  showEvalBar: true,
+  timeControlId: TIME_CONTROLS[3].id,
+  fen: new Chess().fen(),
+  history: [],
+  manualResult: null,
+  whiteTime: TIME_CONTROLS[3].baseSeconds,
+  blackTime: TIME_CONTROLS[3].baseSeconds,
+  clockRunning: false,
+  turnStartedAt: null,
+});
+
+function isValidChessState(candidate: unknown): candidate is ChessSyncedState {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const obj = candidate as Record<string, unknown>;
+  if (obj.mode !== 'ai' && obj.mode !== '2p') return false;
+  if (obj.playerColor !== 'w' && obj.playerColor !== 'b') return false;
+  if (
+    obj.difficulty !== 'casual' &&
+    obj.difficulty !== 'club' &&
+    obj.difficulty !== 'master' &&
+    obj.difficulty !== 'grandmaster'
+  ) {
+    return false;
+  }
+  if (typeof obj.theme !== 'string' || !(obj.theme in BOARD_THEMES)) return false;
+  if (typeof obj.flipped !== 'boolean' || typeof obj.showEvalBar !== 'boolean') return false;
+  if (typeof obj.timeControlId !== 'string') return false;
+  if (typeof obj.fen !== 'string') return false;
+  try {
+    new Chess(obj.fen);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(obj.history)) return false;
+  if (typeof obj.whiteTime !== 'number' || typeof obj.blackTime !== 'number') return false;
+  if (typeof obj.clockRunning !== 'boolean') return false;
+  if (obj.turnStartedAt !== null && typeof obj.turnStartedAt !== 'number') return false;
+  return true;
+}
+
 const STARTING_COUNTS: Record<Exclude<PieceSymbol, 'k'>, number> = {
   q: 1,
   r: 2,
@@ -70,7 +137,7 @@ const STARTING_COUNTS: Record<Exclude<PieceSymbol, 'k'>, number> = {
 const PIECE_ORDER: Exclude<PieceSymbol, 'k'>[] = ['q', 'r', 'b', 'n', 'p'];
 
 function formatClock(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
+  const s = seconds <= 0 ? 0 : Math.ceil(seconds);
   const mins = Math.floor(s / 60);
   const secs = s % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
@@ -126,18 +193,39 @@ function findKingSquare(chess: Chess, color: Color): Square | null {
 }
 
 export const ChessArena: React.FC = () => {
-  const [mode, setMode] = useState<GameMode>('ai');
-  const [playerColor, setPlayerColor] = useState<Color>('w');
-  const [difficulty, setDifficulty] = useState<ChessDifficulty>('club');
-  const [theme, setTheme] = useState<BoardThemeKey>('walnut');
-  const [flipped, setFlipped] = useState(false);
-  const [showEvalBar, setShowEvalBar] = useState(true);
-  const [timeControl, setTimeControl] = useState<TimeControlOption>(TIME_CONTROLS[3]); // 10+0 default
+  const {
+    state: chessState,
+    setSyncedState: setChessState,
+    isCurrentTabActor,
+  } = useSyncedState<ChessSyncedState>(
+    'cma:chess:v1',
+    DEFAULT_CHESS_STATE,
+    isValidChessState
+  );
 
-  const [fen, setFen] = useState<string>(() => new Chess().fen());
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const {
+    mode,
+    playerColor,
+    difficulty,
+    theme,
+    flipped,
+    showEvalBar,
+    timeControlId,
+    fen,
+    history,
+    manualResult,
+    whiteTime: storedWhiteTime,
+    blackTime: storedBlackTime,
+    clockRunning,
+    turnStartedAt,
+  } = chessState;
+
+  const timeControl = useMemo(
+    () => TIME_CONTROLS.find((t) => t.id === timeControlId) ?? TIME_CONTROLS[3],
+    [timeControlId]
+  );
+
   const [viewIndex, setViewIndex] = useState<number | null>(null); // null = live board
-
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: Square;
@@ -146,15 +234,7 @@ export const ChessArena: React.FC = () => {
   } | null>(null);
   const [hintMove, setHintMove] = useState<{ from: Square; to: Square } | null>(null);
   const [aiThinking, setAiThinking] = useState(false);
-
-  const [manualResult, setManualResult] = useState<{
-    winner: Color | 'draw';
-    reason: string;
-  } | null>(null);
-
-  const [whiteTime, setWhiteTime] = useState<number>(TIME_CONTROLS[3].baseSeconds);
-  const [blackTime, setBlackTime] = useState<number>(TIME_CONTROLS[3].baseSeconds);
-  const [clockRunning, setClockRunning] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [fenModalOpen, setFenModalOpen] = useState(false);
   const [fenInput, setFenInput] = useState('');
@@ -169,6 +249,20 @@ export const ChessArena: React.FC = () => {
   const displayChess = useMemo(() => new Chess(displayFen), [displayFen]);
 
   const isViewingHistory = viewIndex !== null && viewIndex < history.length - 1;
+
+  // Clear stale local board selections whenever live position changes (including from other tabs)
+  useEffect(() => {
+    setSelectedSquare(null);
+    setPendingPromotion(null);
+    setHintMove(null);
+  }, [fen]);
+
+  // Reset history scrubber if history shrinks (e.g. undo/new game from another tab)
+  useEffect(() => {
+    if (viewIndex !== null && viewIndex >= history.length) {
+      setViewIndex(null);
+    }
+  }, [history.length, viewIndex]);
 
   // Determine game over state (board rules OR resignation/draw/timeout)
   const gameResult = useMemo(() => {
@@ -196,6 +290,33 @@ export const ChessArena: React.FC = () => {
   }, [liveChess, manualResult]);
 
   const isGameOver = gameResult !== null;
+
+  // Compute live clocks locally from persisted turnStartedAt so all tabs stay synchronized without spamming storage
+  const { whiteTime, blackTime } = useMemo(() => {
+    if (!clockRunning || turnStartedAt === null || timeControl.baseSeconds === 0 || isGameOver) {
+      return { whiteTime: storedWhiteTime, blackTime: storedBlackTime };
+    }
+    const elapsedSec = Math.max(0, (nowMs - turnStartedAt) / 1000);
+    if (liveChess.turn() === 'w') {
+      return {
+        whiteTime: Math.max(0, storedWhiteTime - elapsedSec),
+        blackTime: storedBlackTime,
+      };
+    }
+    return {
+      whiteTime: storedWhiteTime,
+      blackTime: Math.max(0, storedBlackTime - elapsedSec),
+    };
+  }, [
+    clockRunning,
+    turnStartedAt,
+    timeControl.baseSeconds,
+    isGameOver,
+    storedWhiteTime,
+    storedBlackTime,
+    nowMs,
+    liveChess,
+  ]);
 
   const isHumanTurn = useMemo(() => {
     if (isGameOver || isViewingHistory) return false;
@@ -246,54 +367,89 @@ export const ChessArena: React.FC = () => {
 
   // Execute a validated move on the live board
   const commitMove = useCallback(
-    (from: Square, to: Square, promotion?: 'q' | 'r' | 'b' | 'n') => {
-      const next = new Chess(fen);
-      let move: Move | null = null;
+    (from: Square, to: Square, promotion?: 'q' | 'r' | 'b' | 'n', expectedFen?: string) => {
+      const targetFen = expectedFen ?? fen;
+      const preview = new Chess(targetFen);
+      let previewMove: Move | null = null;
       try {
-        move = next.move({ from, to, promotion });
+        previewMove = preview.move({ from, to, promotion });
       } catch {
         return false;
       }
-      if (!move) return false;
+      if (!previewMove) return false;
 
-      // Apply increment to the player who just moved
-      if (timeControl.baseSeconds > 0 && timeControl.incrementSeconds > 0 && history.length > 0) {
-        if (move.color === 'w') {
-          setWhiteTime((t) => t + timeControl.incrementSeconds);
-        } else {
-          setBlackTime((t) => t + timeControl.incrementSeconds);
+      const now = Date.now();
+
+      setChessState((prev) => {
+        if (expectedFen && prev.fen !== expectedFen) {
+          return prev;
         }
-      }
+        const next = new Chess(prev.fen);
+        let move: Move | null = null;
+        try {
+          move = next.move({ from, to, promotion });
+        } catch {
+          return prev;
+        }
+        if (!move) return prev;
 
-      if (!clockRunning && timeControl.baseSeconds > 0) {
-        setClockRunning(true);
-      }
+        const tc = TIME_CONTROLS.find((t) => t.id === prev.timeControlId) ?? TIME_CONTROLS[3];
+        let nextWhiteTime = prev.whiteTime;
+        let nextBlackTime = prev.blackTime;
 
-      const newEntry: HistoryEntry = {
-        san: move.san,
-        fen: next.fen(),
-        from: move.from,
-        to: move.to,
-        color: move.color,
-      };
+        if (tc.baseSeconds > 0) {
+          const elapsed =
+            prev.clockRunning && prev.turnStartedAt !== null
+              ? Math.max(0, (now - prev.turnStartedAt) / 1000)
+              : 0;
+          if (move.color === 'w') {
+            nextWhiteTime = Math.max(0, prev.whiteTime - elapsed);
+            if (tc.incrementSeconds > 0 && prev.history.length > 0) {
+              nextWhiteTime += tc.incrementSeconds;
+            }
+          } else {
+            nextBlackTime = Math.max(0, prev.blackTime - elapsed);
+            if (tc.incrementSeconds > 0 && prev.history.length > 0) {
+              nextBlackTime += tc.incrementSeconds;
+            }
+          }
+        }
 
-      setFen(next.fen());
-      setHistory((prev) => [...prev, newEntry]);
+        const newEntry: HistoryEntry = {
+          san: move.san,
+          fen: next.fen(),
+          from: move.from,
+          to: move.to,
+          color: move.color,
+        };
+
+        const ended = next.isGameOver();
+        return {
+          ...prev,
+          fen: next.fen(),
+          history: [...prev.history, newEntry],
+          whiteTime: nextWhiteTime,
+          blackTime: nextBlackTime,
+          clockRunning: tc.baseSeconds > 0 && !ended,
+          turnStartedAt: tc.baseSeconds > 0 && !ended ? now : null,
+        };
+      });
+
       setViewIndex(null);
       setSelectedSquare(null);
       setPendingPromotion(null);
       setHintMove(null);
 
-      // Sound feedback
-      if (next.isGameOver()) {
+      // Sound feedback on initiating tab
+      if (preview.isGameOver()) {
         sound.playGameOver();
-      } else if (next.inCheck()) {
+      } else if (preview.inCheck()) {
         sound.playCheck();
-      } else if (move.promotion) {
+      } else if (previewMove.promotion) {
         sound.playPromote();
-      } else if (move.flags.includes('k') || move.flags.includes('q')) {
+      } else if (previewMove.flags.includes('k') || previewMove.flags.includes('q')) {
         sound.playCastle();
-      } else if (move.captured) {
+      } else if (previewMove.captured) {
         sound.playCapture();
       } else {
         sound.playMove();
@@ -301,25 +457,28 @@ export const ChessArena: React.FC = () => {
 
       return true;
     },
-    [fen, timeControl, history.length, clockRunning]
+    [fen, setChessState]
   );
 
-  // Handle AI turn automatically
+  // Handle AI turn automatically (actor tab executes quickly; other tabs hold a 2.2s fallback in case actor tab closes)
   useEffect(() => {
     if (mode !== 'ai' || isGameOver || isViewingHistory) return;
     if (liveChess.turn() === playerColor) return;
 
     setAiThinking(true);
-    const delay = difficulty === 'casual' ? 260 : 320;
+    const baseDelay = difficulty === 'casual' ? 260 : 320;
+    const delay = isCurrentTabActor ? baseDelay : 2200;
+    const targetFen = fen;
 
     aiTimeoutRef.current = window.setTimeout(() => {
-      const result = findBestMove(fen, difficulty);
+      const result = findBestMove(targetFen, difficulty);
       setAiThinking(false);
       if (result) {
         commitMove(
           result.move.from,
           result.move.to,
-          result.move.promotion as 'q' | 'r' | 'b' | 'n' | undefined
+          result.move.promotion as 'q' | 'r' | 'b' | 'n' | undefined,
+          targetFen
         );
       }
     }, delay);
@@ -331,36 +490,61 @@ export const ChessArena: React.FC = () => {
       }
       setAiThinking(false);
     };
-  }, [mode, isGameOver, isViewingHistory, liveChess, playerColor, difficulty, fen, commitMove]);
+  }, [mode, isGameOver, isViewingHistory, liveChess, playerColor, difficulty, fen, commitMove, isCurrentTabActor]);
 
-  // Live chess clock countdown
+  // Live chess clock tick & synchronized timeout detection
   useEffect(() => {
     if (!clockRunning || timeControl.baseSeconds === 0 || isGameOver) return;
 
+    setNowMs(Date.now());
     const timer = window.setInterval(() => {
-      if (liveChess.turn() === 'w') {
-        setWhiteTime((prev) => {
-          if (prev <= 1) {
-            setManualResult({ winner: 'b', reason: 'Black wins on time' });
-            sound.playGameOver();
-            return 0;
-          }
-          return prev - 1;
-        });
-      } else {
-        setBlackTime((prev) => {
-          if (prev <= 1) {
-            setManualResult({ winner: 'w', reason: 'White wins on time' });
-            sound.playGameOver();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }
-    }, 1000);
+      setNowMs(Date.now());
+    }, 250);
 
     return () => clearInterval(timer);
-  }, [clockRunning, timeControl.baseSeconds, isGameOver, liveChess]);
+  }, [clockRunning, timeControl.baseSeconds, isGameOver]);
+
+  useEffect(() => {
+    if (!clockRunning || turnStartedAt === null || timeControl.baseSeconds === 0 || isGameOver) {
+      return;
+    }
+
+    const activeTurn = liveChess.turn();
+    const activeRemaining = activeTurn === 'w' ? whiteTime : blackTime;
+    if (activeRemaining > 0) return;
+
+    const delay = isCurrentTabActor ? 0 : 1200;
+    const timeoutId = window.setTimeout(() => {
+      setChessState((prev) => {
+        if (prev.manualResult || !prev.clockRunning || prev.turnStartedAt === null) return prev;
+        const winner: Color = activeTurn === 'w' ? 'b' : 'w';
+        return {
+          ...prev,
+          whiteTime: activeTurn === 'w' ? 0 : prev.whiteTime,
+          blackTime: activeTurn === 'b' ? 0 : prev.blackTime,
+          clockRunning: false,
+          turnStartedAt: null,
+          manualResult: {
+            winner,
+            reason: `${winner === 'w' ? 'White' : 'Black'} wins on time`,
+          },
+        };
+      });
+      sound.playGameOver();
+    }, delay);
+
+    return () => clearTimeout(timeoutId);
+  }, [
+    clockRunning,
+    turnStartedAt,
+    timeControl.baseSeconds,
+    isGameOver,
+    liveChess,
+    whiteTime,
+    blackTime,
+    isCurrentTabActor,
+    setChessState,
+  ]);
 
   const tryMoveOrPromote = useCallback(
     (from: Square, to: Square) => {
@@ -423,38 +607,56 @@ export const ChessArena: React.FC = () => {
         clearTimeout(aiTimeoutRef.current);
       }
       const fresh = new Chess();
-      setFen(fresh.fen());
-      setHistory([]);
+      setChessState((prev) => ({
+        ...prev,
+        mode: nextMode,
+        playerColor: nextColor,
+        timeControlId: nextTc.id,
+        fen: fresh.fen(),
+        history: [],
+        manualResult: null,
+        whiteTime: nextTc.baseSeconds,
+        blackTime: nextTc.baseSeconds,
+        clockRunning: false,
+        turnStartedAt: null,
+        flipped: nextMode === 'ai' ? nextColor === 'b' : prev.flipped,
+      }));
       setViewIndex(null);
       setSelectedSquare(null);
       setPendingPromotion(null);
       setHintMove(null);
-      setManualResult(null);
       setAiThinking(false);
-      setWhiteTime(nextTc.baseSeconds);
-      setBlackTime(nextTc.baseSeconds);
-      setClockRunning(false);
-      if (nextMode === 'ai') {
-        setFlipped(nextColor === 'b');
-      }
     },
-    [mode, playerColor, timeControl]
+    [mode, playerColor, timeControl, setChessState]
   );
 
   const handleUndo = () => {
     if (history.length === 0 || aiThinking) return;
-    const stepsBack = mode === 'ai' && liveChess.turn() === playerColor && history.length >= 2 ? 2 : 1;
-    const nextLen = Math.max(0, history.length - stepsBack);
-    const nextHistory = history.slice(0, nextLen);
-    const targetFen = nextLen === 0 ? new Chess().fen() : nextHistory[nextLen - 1].fen;
-
-    setHistory(nextHistory);
-    setFen(targetFen);
+    setChessState((prev) => {
+      if (prev.history.length === 0) return prev;
+      const currentChess = new Chess(prev.fen);
+      const stepsBack =
+        prev.mode === 'ai' &&
+        currentChess.turn() === prev.playerColor &&
+        prev.history.length >= 2
+          ? 2
+          : 1;
+      const nextLen = Math.max(0, prev.history.length - stepsBack);
+      const nextHistory = prev.history.slice(0, nextLen);
+      const targetFen = nextLen === 0 ? new Chess().fen() : nextHistory[nextLen - 1].fen;
+      return {
+        ...prev,
+        history: nextHistory,
+        fen: targetFen,
+        manualResult: null,
+        clockRunning: nextLen > 0 && prev.clockRunning,
+        turnStartedAt: nextLen > 0 && prev.clockRunning ? Date.now() : null,
+      };
+    });
     setViewIndex(null);
     setSelectedSquare(null);
     setPendingPromotion(null);
     setHintMove(null);
-    setManualResult(null);
   };
 
   const handleHint = () => {
@@ -468,14 +670,18 @@ export const ChessArena: React.FC = () => {
   const handleLoadFen = () => {
     try {
       const test = new Chess(fenInput.trim());
-      setFen(test.fen());
-      setHistory([]);
+      setChessState((prev) => ({
+        ...prev,
+        fen: test.fen(),
+        history: [],
+        manualResult: null,
+        clockRunning: false,
+        turnStartedAt: null,
+      }));
       setViewIndex(null);
       setSelectedSquare(null);
       setPendingPromotion(null);
       setHintMove(null);
-      setManualResult(null);
-      setClockRunning(false);
       setFenError('');
       setFenModalOpen(false);
     } catch {
@@ -600,10 +806,7 @@ export const ChessArena: React.FC = () => {
           {/* Play Mode Switch */}
           <div className="inline-flex rounded-xl bg-slate-950/90 p-1 border border-slate-800">
             <button
-              onClick={() => {
-                setMode('ai');
-                startNewGame('ai', playerColor, timeControl);
-              }}
+              onClick={() => startNewGame('ai', playerColor, timeControl)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 mode === 'ai'
                   ? 'bg-amber-500 text-slate-950 shadow'
@@ -614,10 +817,7 @@ export const ChessArena: React.FC = () => {
               vs AI
             </button>
             <button
-              onClick={() => {
-                setMode('2p');
-                startNewGame('2p', playerColor, timeControl);
-              }}
+              onClick={() => startNewGame('2p', playerColor, timeControl)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 mode === '2p'
                   ? 'bg-amber-500 text-slate-950 shadow'
@@ -635,7 +835,6 @@ export const ChessArena: React.FC = () => {
                 value={playerColor}
                 onChange={(e) => {
                   const c = e.target.value as Color;
-                  setPlayerColor(c);
                   startNewGame('ai', c, timeControl);
                 }}
                 className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-amber-500 cursor-pointer"
@@ -647,7 +846,12 @@ export const ChessArena: React.FC = () => {
 
               <select
                 value={difficulty}
-                onChange={(e) => setDifficulty(e.target.value as ChessDifficulty)}
+                onChange={(e) =>
+                  setChessState((prev) => ({
+                    ...prev,
+                    difficulty: e.target.value as ChessDifficulty,
+                  }))
+                }
                 className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-amber-500 cursor-pointer"
                 aria-label="AI Difficulty"
               >
@@ -666,7 +870,6 @@ export const ChessArena: React.FC = () => {
               value={timeControl.id}
               onChange={(e) => {
                 const tc = TIME_CONTROLS.find((t) => t.id === e.target.value) ?? TIME_CONTROLS[0];
-                setTimeControl(tc);
                 startNewGame(mode, playerColor, tc);
               }}
               className="bg-transparent text-xs font-medium text-slate-200 focus:outline-none cursor-pointer"
@@ -686,7 +889,12 @@ export const ChessArena: React.FC = () => {
             <Palette className="w-3.5 h-3.5 text-amber-400" />
             <select
               value={theme}
-              onChange={(e) => setTheme(e.target.value as BoardThemeKey)}
+              onChange={(e) =>
+                setChessState((prev) => ({
+                  ...prev,
+                  theme: e.target.value as BoardThemeKey,
+                }))
+              }
               className="bg-transparent text-xs font-medium text-slate-200 focus:outline-none cursor-pointer"
               aria-label="Board theme"
             >
@@ -699,7 +907,9 @@ export const ChessArena: React.FC = () => {
           </div>
 
           <button
-            onClick={() => setShowEvalBar((v) => !v)}
+            onClick={() =>
+              setChessState((prev) => ({ ...prev, showEvalBar: !prev.showEvalBar }))
+            }
             className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
               showEvalBar
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
@@ -710,7 +920,9 @@ export const ChessArena: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setFlipped((f) => !f)}
+            onClick={() =>
+              setChessState((prev) => ({ ...prev, flipped: !prev.flipped }))
+            }
             className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-950 border border-slate-800 text-slate-300 hover:border-slate-600 transition-all cursor-pointer"
             title="Flip board"
           >
@@ -834,7 +1046,12 @@ export const ChessArena: React.FC = () => {
               <button
                 onClick={() => {
                   if (!isGameOver) {
-                    setManualResult({ winner: 'draw', reason: 'Draw by Mutual Agreement' });
+                    setChessState((prev) => ({
+                      ...prev,
+                      clockRunning: false,
+                      turnStartedAt: null,
+                      manualResult: { winner: 'draw', reason: 'Draw by Mutual Agreement' },
+                    }));
                     sound.playGameOver();
                   }
                 }}
@@ -849,10 +1066,15 @@ export const ChessArena: React.FC = () => {
                 onClick={() => {
                   if (!isGameOver) {
                     const winner: Color = playerColor === 'w' ? 'b' : 'w';
-                    setManualResult({
-                      winner,
-                      reason: `${winner === 'w' ? 'White' : 'Black'} wins by Resignation`,
-                    });
+                    setChessState((prev) => ({
+                      ...prev,
+                      clockRunning: false,
+                      turnStartedAt: null,
+                      manualResult: {
+                        winner,
+                        reason: `${winner === 'w' ? 'White' : 'Black'} wins by Resignation`,
+                      },
+                    }));
                     sound.playGameOver();
                   }
                 }}

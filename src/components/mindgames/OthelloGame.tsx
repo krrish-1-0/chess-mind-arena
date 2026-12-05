@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bot, HelpCircle, RotateCcw, Trophy, Undo2, Users } from 'lucide-react';
 import { sound } from '../../utils/sound';
+import { useSyncedState } from '../../utils/syncedStorage';
 
 type Disc = 'B' | 'W' | null;
 type Player = 'B' | 'W';
@@ -109,13 +110,55 @@ function chooseBestOthelloMove(board: Disc[][], aiPlayer: Player): { row: number
   return { row, col, flips: moves.get(bestKey)! };
 }
 
+interface OthelloHistoryEntry {
+  board: Disc[][];
+  turn: Player;
+  lastMoveKey: string | null;
+  passNotice: string | null;
+}
+
+interface OthelloSyncedState {
+  vsAI: boolean;
+  board: Disc[][];
+  turn: Player;
+  history: OthelloHistoryEntry[];
+  lastMoveKey: string | null;
+  passNotice: string | null;
+}
+
+const DEFAULT_OTHELLO_STATE = (): OthelloSyncedState => ({
+  vsAI: false,
+  board: createInitialBoard(),
+  turn: 'B',
+  history: [],
+  lastMoveKey: null,
+  passNotice: null,
+});
+
+function isValidOthelloState(candidate: unknown): candidate is OthelloSyncedState {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const obj = candidate as Record<string, unknown>;
+  if (typeof obj.vsAI !== 'boolean') return false;
+  if (!Array.isArray(obj.board) || obj.board.length !== 8) return false;
+  if (obj.turn !== 'B' && obj.turn !== 'W') return false;
+  if (!Array.isArray(obj.history)) return false;
+  if (obj.lastMoveKey !== null && typeof obj.lastMoveKey !== 'string') return false;
+  if (obj.passNotice !== null && typeof obj.passNotice !== 'string') return false;
+  return true;
+}
+
 export const OthelloGame: React.FC = () => {
-  const [vsAI, setVsAI] = useState(false);
-  const [board, setBoard] = useState<Disc[][]>(createInitialBoard);
-  const [turn, setTurn] = useState<Player>('B');
-  const [history, setHistory] = useState<{ board: Disc[][]; turn: Player }[]>([]);
-  const [lastMoveKey, setLastMoveKey] = useState<string | null>(null);
-  const [passNotice, setPassNotice] = useState<string | null>(null);
+  const {
+    state: othelloState,
+    setSyncedState: setOthelloState,
+    isCurrentTabActor,
+  } = useSyncedState<OthelloSyncedState>(
+    'cma:othello:v1',
+    DEFAULT_OTHELLO_STATE,
+    isValidOthelloState
+  );
+
+  const { vsAI, board, turn, history, lastMoveKey, passNotice } = othelloState;
   const [showRules, setShowRules] = useState(false);
 
   const legalMoves = useMemo(() => getLegalMoves(board, turn), [board, turn]);
@@ -151,6 +194,68 @@ export const OthelloGame: React.FC = () => {
     return bMoves === 0 && wMoves === 0;
   }, [board, counts]);
 
+  const executeValidatedMove = useCallback(
+    (
+      row: number,
+      col: number,
+      flips: [number, number][],
+      expectedTurn?: Player,
+      expectedHistoryLen?: number
+    ) => {
+      const previewBoard = applyMove(board, row, col, turn, flips);
+      const previewOpp: Player = turn === 'B' ? 'W' : 'B';
+      const previewGameOver =
+        getLegalMoves(previewBoard, previewOpp).size === 0 &&
+        getLegalMoves(previewBoard, turn).size === 0;
+
+      setOthelloState((prev) => {
+        if (expectedTurn !== undefined && prev.turn !== expectedTurn) return prev;
+        if (expectedHistoryLen !== undefined && prev.history.length !== expectedHistoryLen) {
+          return prev;
+        }
+        const liveFlips = getFlipsForMove(prev.board, row, col, prev.turn);
+        if (liveFlips.length === 0) return prev;
+
+        const nextBoard = applyMove(prev.board, row, col, prev.turn, liveFlips);
+        const opp: Player = prev.turn === 'B' ? 'W' : 'B';
+        const oppMoves = getLegalMoves(nextBoard, opp);
+        const selfMoves = getLegalMoves(nextBoard, prev.turn);
+
+        let nextTurn: Player = prev.turn;
+        let nextPassNotice: string | null = null;
+        if (oppMoves.size > 0) {
+          nextTurn = opp;
+        } else if (selfMoves.size > 0) {
+          nextTurn = prev.turn;
+          nextPassNotice = `${opp === 'B' ? 'Obsidian' : 'Ivory'} has no legal moves — turn passes!`;
+        }
+
+        return {
+          ...prev,
+          history: [
+            ...prev.history,
+            {
+              board: prev.board,
+              turn: prev.turn,
+              lastMoveKey: prev.lastMoveKey,
+              passNotice: prev.passNotice,
+            },
+          ],
+          board: nextBoard,
+          turn: nextTurn,
+          lastMoveKey: `${row},${col}`,
+          passNotice: nextPassNotice,
+        };
+      });
+
+      sound.playFlip();
+      if (previewGameOver) {
+        sound.playGameOver();
+      }
+    },
+    [board, turn, setOthelloState]
+  );
+
   const playCell = (row: number, col: number) => {
     if (gameOver) return;
     if (vsAI && turn === 'W') return;
@@ -160,61 +265,51 @@ export const OthelloGame: React.FC = () => {
     executeValidatedMove(row, col, flips);
   };
 
-  const executeValidatedMove = (row: number, col: number, flips: [number, number][]) => {
-    const nextBoard = applyMove(board, row, col, turn, flips);
-    setHistory((h) => [...h, { board, turn }]);
-    setBoard(nextBoard);
-    setLastMoveKey(`${row},${col}`);
-    sound.playFlip();
-
-    const opp: Player = turn === 'B' ? 'W' : 'B';
-    const oppMoves = getLegalMoves(nextBoard, opp);
-    const selfMoves = getLegalMoves(nextBoard, turn);
-
-    if (oppMoves.size > 0) {
-      setTurn(opp);
-      setPassNotice(null);
-    } else if (selfMoves.size > 0) {
-      setTurn(turn);
-      setPassNotice(`${opp === 'B' ? 'Obsidian' : 'Ivory'} has no legal moves — turn passes!`);
-    } else {
-      setPassNotice(null);
-      sound.playGameOver();
-    }
-  };
-
-  // AI turn (plays Ivory 'W')
+  // AI turn (plays Ivory 'W'; actor tab executes quickly, others have 2.2s fallback)
   useEffect(() => {
     if (!vsAI || gameOver || turn !== 'W') return;
+
+    const expectedHistoryLen = history.length;
+    const delay = isCurrentTabActor ? 450 : 2200;
 
     const timer = window.setTimeout(() => {
       const move = chooseBestOthelloMove(board, 'W');
       if (move) {
-        executeValidatedMove(move.row, move.col, move.flips);
+        executeValidatedMove(move.row, move.col, move.flips, 'W', expectedHistoryLen);
       }
-    }, 450);
+    }, delay);
 
     return () => clearTimeout(timer);
-  });
+  }, [vsAI, gameOver, turn, board, history.length, isCurrentTabActor, executeValidatedMove]);
 
-  const resetGame = () => {
-    setBoard(createInitialBoard());
-    setTurn('B');
-    setHistory([]);
-    setLastMoveKey(null);
-    setPassNotice(null);
+  const resetGame = (nextVsAI?: boolean) => {
+    setOthelloState((prev) => ({
+      ...prev,
+      vsAI: nextVsAI !== undefined ? nextVsAI : prev.vsAI,
+      board: createInitialBoard(),
+      turn: 'B',
+      history: [],
+      lastMoveKey: null,
+      passNotice: null,
+    }));
   };
 
   const handleUndo = () => {
     if (history.length === 0) return;
-    const steps = vsAI && turn === 'B' && history.length >= 2 ? 2 : 1;
-    const idx = Math.max(0, history.length - steps);
-    const target = history[idx];
-    setBoard(target.board);
-    setTurn(target.turn);
-    setHistory((h) => h.slice(0, idx));
-    setLastMoveKey(null);
-    setPassNotice(null);
+    setOthelloState((prev) => {
+      if (prev.history.length === 0) return prev;
+      const steps = prev.vsAI && prev.turn === 'B' && prev.history.length >= 2 ? 2 : 1;
+      const idx = Math.max(0, prev.history.length - steps);
+      const target = prev.history[idx];
+      return {
+        ...prev,
+        board: target.board,
+        turn: target.turn,
+        history: prev.history.slice(0, idx),
+        lastMoveKey: target.lastMoveKey ?? null,
+        passNotice: target.passNotice ?? null,
+      };
+    });
   };
 
   const winnerText = useMemo(() => {
@@ -230,10 +325,7 @@ export const OthelloGame: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5 p-3 rounded-2xl bg-slate-900/70 border border-slate-800">
         <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
           <button
-            onClick={() => {
-              setVsAI(false);
-              resetGame();
-            }}
+            onClick={() => resetGame(false)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               !vsAI ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
             }`}
@@ -241,10 +333,7 @@ export const OthelloGame: React.FC = () => {
             <Users className="w-3.5 h-3.5" />2 Players (Pass & Play)
           </button>
           <button
-            onClick={() => {
-              setVsAI(true);
-              resetGame();
-            }}
+            onClick={() => resetGame(true)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               vsAI ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
             }`}
@@ -271,7 +360,7 @@ export const OthelloGame: React.FC = () => {
             Undo
           </button>
           <button
-            onClick={resetGame}
+            onClick={() => resetGame()}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />

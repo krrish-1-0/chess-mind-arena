@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bot, HelpCircle, RotateCcw, Sparkles, Trophy, Undo2, Users } from 'lucide-react';
 import { sound } from '../../utils/sound';
+import { useSyncedState } from '../../utils/syncedStorage';
 
 export interface QuartoPiece {
   id: number;
@@ -232,16 +233,67 @@ interface QuartoSnapshot {
   phase: 'pick' | 'place';
 }
 
+interface QuartoSyncedState {
+  vsAI: boolean;
+  include2x2: boolean;
+  board: (number | null)[];
+  selectedPieceId: number | null;
+  activePlayer: 1 | 2;
+  phase: 'pick' | 'place';
+  snapshots: QuartoSnapshot[];
+  scores: { p1: number; p2: number; draws: number };
+  scoredThisRound: boolean;
+}
+
+const DEFAULT_QUARTO_STATE = (): QuartoSyncedState => ({
+  vsAI: false,
+  include2x2: false,
+  board: Array(16).fill(null),
+  selectedPieceId: null,
+  activePlayer: 1,
+  phase: 'pick',
+  snapshots: [],
+  scores: { p1: 0, p2: 0, draws: 0 },
+  scoredThisRound: false,
+});
+
+function isValidQuartoState(candidate: unknown): candidate is QuartoSyncedState {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const obj = candidate as Record<string, unknown>;
+  if (typeof obj.vsAI !== 'boolean' || typeof obj.include2x2 !== 'boolean') return false;
+  if (!Array.isArray(obj.board) || obj.board.length !== 16) return false;
+  if (obj.selectedPieceId !== null && typeof obj.selectedPieceId !== 'number') return false;
+  if (obj.activePlayer !== 1 && obj.activePlayer !== 2) return false;
+  if (obj.phase !== 'pick' && obj.phase !== 'place') return false;
+  if (!Array.isArray(obj.snapshots)) return false;
+  if (!obj.scores || typeof obj.scores !== 'object') return false;
+  if (typeof obj.scoredThisRound !== 'boolean') return false;
+  return true;
+}
+
 export const QuartoGame: React.FC = () => {
-  const [vsAI, setVsAI] = useState(false);
-  const [include2x2, setInclude2x2] = useState(false);
-  const [board, setBoard] = useState<(number | null)[]>(() => Array(16).fill(null));
-  const [selectedPieceId, setSelectedPieceId] = useState<number | null>(null);
-  const [activePlayer, setActivePlayer] = useState<1 | 2>(1);
-  const [phase, setPhase] = useState<'pick' | 'place'>('pick');
-  const [snapshots, setSnapshots] = useState<QuartoSnapshot[]>([]);
+  const {
+    state: quartoState,
+    setSyncedState: setQuartoState,
+    isCurrentTabActor,
+  } = useSyncedState<QuartoSyncedState>(
+    'cma:quarto:v1',
+    DEFAULT_QUARTO_STATE,
+    isValidQuartoState
+  );
+
+  const {
+    vsAI,
+    include2x2,
+    board,
+    selectedPieceId,
+    activePlayer,
+    phase,
+    snapshots,
+    scores,
+  } = quartoState;
+
   const [hoveredPieceId, setHoveredPieceId] = useState<number | null>(null);
-  const [scores, setScores] = useState({ p1: 0, p2: 0, draws: 0 });
   const [showRules, setShowRules] = useState(false);
 
   const usedPieceIds = useMemo(
@@ -258,73 +310,146 @@ export const QuartoGame: React.FC = () => {
   const isDraw = !winInfo && board.every((c) => c !== null);
   const isGameOver = Boolean(winInfo || isDraw);
 
-  // Score tracking when game concludes
-  const [scoredThisRound, setScoredThisRound] = useState(false);
-  useEffect(() => {
-    if (!isGameOver || scoredThisRound) return;
-    setScoredThisRound(true);
-    sound.playGameOver();
-    if (winInfo) {
-      setScores((s) => ({
-        ...s,
-        p1: activePlayer === 1 ? s.p1 + 1 : s.p1,
-        p2: activePlayer === 2 ? s.p2 + 1 : s.p2,
-      }));
-    } else if (isDraw) {
-      setScores((s) => ({ ...s, draws: s.draws + 1 }));
-    }
-  }, [isGameOver, scoredThisRound, winInfo, isDraw, activePlayer]);
-
-  // AI turn (Player 2 when vsAI is enabled)
+  // AI turn (Player 2 when vsAI is enabled; actor tab runs first, others have 2.2s fallback)
   useEffect(() => {
     if (!vsAI || isGameOver || activePlayer !== 2) return;
 
+    const expectedPhase = phase;
+    const expectedPieceId = selectedPieceId;
+    const expectedSnapshotCount = snapshots.length;
+    const delay = isCurrentTabActor ? 450 : 2200;
+
     const timer = window.setTimeout(() => {
-      if (phase === 'place' && selectedPieceId !== null) {
-        const cell = chooseAiPlacement(board, selectedPieceId, include2x2);
-        const nextBoard = [...board];
-        nextBoard[cell] = selectedPieceId;
-        const won = findWinningLine(nextBoard, include2x2);
-        const filled = nextBoard.every((c) => c !== null);
+      if (expectedPhase === 'place' && expectedPieceId !== null) {
+        const cell = chooseAiPlacement(board, expectedPieceId, include2x2);
+        const previewBoard = [...board];
+        previewBoard[cell] = expectedPieceId;
+        const previewWon = findWinningLine(previewBoard, include2x2);
+        const previewFilled = previewBoard.every((c) => c !== null);
 
-        setSnapshots((prev) => [
-          ...prev,
-          { board, selectedPieceId, activePlayer, phase },
-        ]);
-        setBoard(nextBoard);
-        setSelectedPieceId(null);
+        setQuartoState((prev) => {
+          if (
+            !prev.vsAI ||
+            prev.activePlayer !== 2 ||
+            prev.phase !== 'place' ||
+            prev.selectedPieceId !== expectedPieceId ||
+            prev.snapshots.length !== expectedSnapshotCount ||
+            prev.board[cell] !== null
+          ) {
+            return prev;
+          }
+
+          const nextBoard = [...prev.board];
+          nextBoard[cell] = prev.selectedPieceId;
+          const won = findWinningLine(nextBoard, prev.include2x2);
+          const filled = nextBoard.every((c) => c !== null);
+
+          let nextScores = prev.scores;
+          let nextScored = prev.scoredThisRound;
+          if ((won || filled) && !prev.scoredThisRound) {
+            nextScored = true;
+            if (won) {
+              nextScores = { ...prev.scores, p2: prev.scores.p2 + 1 };
+            } else {
+              nextScores = { ...prev.scores, draws: prev.scores.draws + 1 };
+            }
+          }
+
+          return {
+            ...prev,
+            snapshots: [
+              ...prev.snapshots,
+              {
+                board: prev.board,
+                selectedPieceId: prev.selectedPieceId,
+                activePlayer: prev.activePlayer,
+                phase: prev.phase,
+              },
+            ],
+            board: nextBoard,
+            selectedPieceId: null,
+            phase: !won && !filled ? 'pick' : prev.phase,
+            scores: nextScores,
+            scoredThisRound: nextScored,
+          };
+        });
+
         sound.playMove();
-
-        if (!won && !filled) {
-          setPhase('pick');
+        if (previewWon || previewFilled) {
+          sound.playGameOver();
         }
-      } else if (phase === 'pick') {
+      } else if (expectedPhase === 'pick') {
         const remainingIds = ALL_PIECES.filter((p) => !usedPieceIds.has(p.id)).map((p) => p.id);
         if (remainingIds.length > 0) {
           const giftId = chooseAiPieceToGive(board, remainingIds, include2x2);
-          setSnapshots((prev) => [
-            ...prev,
-            { board, selectedPieceId, activePlayer, phase },
-          ]);
-          setSelectedPieceId(giftId);
-          setActivePlayer(1);
-          setPhase('place');
+          setQuartoState((prev) => {
+            if (
+              !prev.vsAI ||
+              prev.activePlayer !== 2 ||
+              prev.phase !== 'pick' ||
+              prev.snapshots.length !== expectedSnapshotCount
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              snapshots: [
+                ...prev.snapshots,
+                {
+                  board: prev.board,
+                  selectedPieceId: prev.selectedPieceId,
+                  activePlayer: prev.activePlayer,
+                  phase: prev.phase,
+                },
+              ],
+              selectedPieceId: giftId,
+              activePlayer: 1,
+              phase: 'place',
+            };
+          });
           sound.playSelect();
         }
       }
-    }, 450);
+    }, delay);
 
     return () => clearTimeout(timer);
-  }, [vsAI, isGameOver, activePlayer, phase, selectedPieceId, board, include2x2, usedPieceIds]);
+  }, [
+    vsAI,
+    isGameOver,
+    activePlayer,
+    phase,
+    selectedPieceId,
+    snapshots.length,
+    board,
+    include2x2,
+    usedPieceIds,
+    isCurrentTabActor,
+    setQuartoState,
+  ]);
 
   const handleSelectPieceForOpponent = (pieceId: number) => {
     if (isGameOver || phase !== 'pick') return;
     if (vsAI && activePlayer === 2) return;
 
-    setSnapshots((prev) => [...prev, { board, selectedPieceId, activePlayer, phase }]);
-    setSelectedPieceId(pieceId);
-    setActivePlayer(activePlayer === 1 ? 2 : 1);
-    setPhase('place');
+    setQuartoState((prev) => {
+      if (prev.phase !== 'pick') return prev;
+      if (prev.board.includes(pieceId)) return prev;
+      return {
+        ...prev,
+        snapshots: [
+          ...prev.snapshots,
+          {
+            board: prev.board,
+            selectedPieceId: prev.selectedPieceId,
+            activePlayer: prev.activePlayer,
+            phase: prev.phase,
+          },
+        ],
+        selectedPieceId: pieceId,
+        activePlayer: prev.activePlayer === 1 ? 2 : 1,
+        phase: 'place',
+      };
+    });
     sound.playSelect();
   };
 
@@ -333,38 +458,93 @@ export const QuartoGame: React.FC = () => {
     if (vsAI && activePlayer === 2) return;
     if (board[cellIndex] !== null) return;
 
-    setSnapshots((prev) => [...prev, { board, selectedPieceId, activePlayer, phase }]);
-    const nextBoard = [...board];
-    nextBoard[cellIndex] = selectedPieceId;
-    setBoard(nextBoard);
-    setSelectedPieceId(null);
-    sound.playMove();
+    const previewBoard = [...board];
+    previewBoard[cellIndex] = selectedPieceId;
+    const previewWon = findWinningLine(previewBoard, include2x2);
+    const previewFilled = previewBoard.every((c) => c !== null);
 
-    const won = findWinningLine(nextBoard, include2x2);
-    const filled = nextBoard.every((c) => c !== null);
-    if (!won && !filled) {
-      setPhase('pick');
+    setQuartoState((prev) => {
+      if (
+        prev.phase !== 'place' ||
+        prev.selectedPieceId === null ||
+        prev.board[cellIndex] !== null
+      ) {
+        return prev;
+      }
+
+      const nextBoard = [...prev.board];
+      nextBoard[cellIndex] = prev.selectedPieceId;
+      const won = findWinningLine(nextBoard, prev.include2x2);
+      const filled = nextBoard.every((c) => c !== null);
+
+      let nextScores = prev.scores;
+      let nextScored = prev.scoredThisRound;
+      if ((won || filled) && !prev.scoredThisRound) {
+        nextScored = true;
+        if (won) {
+          nextScores = {
+            ...prev.scores,
+            p1: prev.activePlayer === 1 ? prev.scores.p1 + 1 : prev.scores.p1,
+            p2: prev.activePlayer === 2 ? prev.scores.p2 + 1 : prev.scores.p2,
+          };
+        } else {
+          nextScores = { ...prev.scores, draws: prev.scores.draws + 1 };
+        }
+      }
+
+      return {
+        ...prev,
+        snapshots: [
+          ...prev.snapshots,
+          {
+            board: prev.board,
+            selectedPieceId: prev.selectedPieceId,
+            activePlayer: prev.activePlayer,
+            phase: prev.phase,
+          },
+        ],
+        board: nextBoard,
+        selectedPieceId: null,
+        phase: !won && !filled ? 'pick' : prev.phase,
+        scores: nextScores,
+        scoredThisRound: nextScored,
+      };
+    });
+
+    sound.playMove();
+    if (previewWon || previewFilled) {
+      sound.playGameOver();
     }
   };
 
-  const resetRound = () => {
-    setBoard(Array(16).fill(null));
-    setSelectedPieceId(null);
-    setActivePlayer(1);
-    setPhase('pick');
-    setSnapshots([]);
-    setScoredThisRound(false);
+  const resetRound = (nextVsAI?: boolean) => {
+    setQuartoState((prev) => ({
+      ...prev,
+      vsAI: nextVsAI !== undefined ? nextVsAI : prev.vsAI,
+      board: Array(16).fill(null),
+      selectedPieceId: null,
+      activePlayer: 1,
+      phase: 'pick',
+      snapshots: [],
+      scoredThisRound: false,
+    }));
   };
 
   const handleUndo = () => {
     if (snapshots.length === 0) return;
-    const prev = snapshots[snapshots.length - 1];
-    setBoard(prev.board);
-    setSelectedPieceId(prev.selectedPieceId);
-    setActivePlayer(prev.activePlayer);
-    setPhase(prev.phase);
-    setSnapshots((s) => s.slice(0, -1));
-    setScoredThisRound(false);
+    setQuartoState((prev) => {
+      if (prev.snapshots.length === 0) return prev;
+      const target = prev.snapshots[prev.snapshots.length - 1];
+      return {
+        ...prev,
+        board: target.board,
+        selectedPieceId: target.selectedPieceId,
+        activePlayer: target.activePlayer,
+        phase: target.phase,
+        snapshots: prev.snapshots.slice(0, -1),
+        scoredThisRound: false,
+      };
+    });
   };
 
   const inspectedPiece =
@@ -384,10 +564,7 @@ export const QuartoGame: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
             <button
-              onClick={() => {
-                setVsAI(false);
-                resetRound();
-              }}
+              onClick={() => resetRound(false)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 !vsAI ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
               }`}
@@ -395,10 +572,7 @@ export const QuartoGame: React.FC = () => {
               <Users className="w-3.5 h-3.5" />2 Players (Mind Duel)
             </button>
             <button
-              onClick={() => {
-                setVsAI(true);
-                resetRound();
-              }}
+              onClick={() => resetRound(true)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 vsAI ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
               }`}
@@ -409,7 +583,9 @@ export const QuartoGame: React.FC = () => {
           </div>
 
           <button
-            onClick={() => setInclude2x2((v) => !v)}
+            onClick={() =>
+              setQuartoState((prev) => ({ ...prev, include2x2: !prev.include2x2 }))
+            }
             className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
               include2x2
                 ? 'bg-sky-500/15 border-sky-400/50 text-sky-300'
@@ -438,7 +614,7 @@ export const QuartoGame: React.FC = () => {
             Undo
           </button>
           <button
-            onClick={resetRound}
+            onClick={() => resetRound()}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
