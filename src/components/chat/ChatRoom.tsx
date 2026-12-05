@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send, Trash2, User, X } from 'lucide-react';
+import { GAME_MAP, type GameId } from '../../types/games';
 import { TAB_ID, useSyncedState } from '../../utils/syncedStorage';
 
-export type ChatGameTag = 'chess' | 'quarto' | 'othello' | 'mancala' | 'gomoku' | 'hex';
+export type ChatGameTag = GameId;
 
 export interface ChatMessage {
   id: string;
@@ -50,14 +51,24 @@ function formatMessageTime(ts: number): string {
   }
 }
 
-const GAME_BADGE: Record<ChatGameTag, { label: string; cls: string }> = {
-  chess: { label: 'Chess', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
-  quarto: { label: 'Quarto', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
-  othello: { label: 'Othello', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
-  mancala: { label: 'Mancala', cls: 'bg-amber-600/20 text-amber-200 border-amber-500/40' },
-  gomoku: { label: 'Gomoku', cls: 'bg-violet-500/15 text-violet-300 border-violet-500/30' },
-  hex: { label: 'Hex', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+const ACCENT_BADGE: Record<string, string> = {
+  amber: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  emerald: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  sky: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+  rose: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  violet: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
 };
+
+function getGameBadge(game: string): { label: string; cls: string } {
+  const entry = GAME_MAP[game as GameId];
+  if (!entry) {
+    return { label: 'Arena', cls: ACCENT_BADGE.amber };
+  }
+  return {
+    label: entry.shortTitle,
+    cls: ACCENT_BADGE[entry.accent] ?? ACCENT_BADGE.amber,
+  };
+}
 
 interface ChatRoomProps {
   activeGame: ChatGameTag;
@@ -250,7 +261,7 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
         ) : (
           messages.map((msg) => {
             const isSelf = msg.senderTabId === TAB_ID;
-            const badge = GAME_BADGE[msg.game] ?? GAME_BADGE.chess;
+            const badge = getGameBadge(msg.game);
 
             return (
               <div
