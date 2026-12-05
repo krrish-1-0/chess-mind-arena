@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send, Trash2, User, X } from 'lucide-react';
 import { TAB_ID, useSyncedState } from '../../utils/syncedStorage';
 
-export type ChatGameTag = 'chess' | 'quarto' | 'othello';
+export type ChatGameTag = 'chess' | 'quarto' | 'othello' | 'mancala' | 'gomoku' | 'hex';
 
 export interface ChatMessage {
   id: string;
@@ -54,6 +54,9 @@ const GAME_BADGE: Record<ChatGameTag, { label: string; cls: string }> = {
   chess: { label: 'Chess', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
   quarto: { label: 'Quarto', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   othello: { label: 'Othello', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  mancala: { label: 'Mancala', cls: 'bg-amber-600/20 text-amber-200 border-amber-500/40' },
+  gomoku: { label: 'Gomoku', cls: 'bg-violet-500/15 text-violet-300 border-violet-500/30' },
+  hex: { label: 'Hex', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
 };
 
 interface ChatRoomProps {

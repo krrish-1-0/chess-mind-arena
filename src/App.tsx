@@ -1,13 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Brain, Crown, Grid2X2, MessageSquare, Volume2, VolumeX } from 'lucide-react';
+import {
+  Brain,
+  CircleDot,
+  Crown,
+  Gem,
+  Grid2X2,
+  Hexagon,
+  MessageSquare,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { ChessArena } from './components/chess/ChessArena';
 import { QuartoGame } from './components/mindgames/QuartoGame';
 import { OthelloGame } from './components/mindgames/OthelloGame';
+import { MancalaGame } from './components/mindgames/MancalaGame';
+import { GomokuGame } from './components/mindgames/GomokuGame';
+import { HexGame } from './components/mindgames/HexGame';
 import { ChatRoom } from './components/chat/ChatRoom';
 import { sound } from './utils/sound';
 import { useSyncedState } from './utils/syncedStorage';
 
-type ActiveGame = 'chess' | 'quarto' | 'othello';
+type ActiveGame = 'chess' | 'quarto' | 'othello' | 'mancala' | 'gomoku' | 'hex';
 
 interface AppPreferencesState {
   activeGame: ActiveGame;
@@ -25,10 +38,63 @@ function isValidPrefs(candidate: unknown): candidate is AppPreferencesState {
   return (
     (obj.activeGame === 'chess' ||
       obj.activeGame === 'quarto' ||
-      obj.activeGame === 'othello') &&
+      obj.activeGame === 'othello' ||
+      obj.activeGame === 'mancala' ||
+      obj.activeGame === 'gomoku' ||
+      obj.activeGame === 'hex') &&
     typeof obj.soundEnabled === 'boolean'
   );
 }
+
+const GAME_TABS: {
+  id: ActiveGame;
+  label: string;
+  badge?: string;
+  activeClass: string;
+  icon: React.FC<{ className?: string }>;
+}[] = [
+  {
+    id: 'chess',
+    label: 'Real Chess',
+    activeClass: 'bg-amber-500 text-slate-950 shadow',
+    icon: Crown,
+  },
+  {
+    id: 'quarto',
+    label: 'Quarto',
+    badge: '2P',
+    activeClass: 'bg-amber-500 text-slate-950 shadow',
+    icon: Brain,
+  },
+  {
+    id: 'othello',
+    label: 'Othello',
+    badge: '2P',
+    activeClass: 'bg-emerald-500 text-slate-950 shadow',
+    icon: Grid2X2,
+  },
+  {
+    id: 'mancala',
+    label: 'Mancala',
+    badge: '2P Only',
+    activeClass: 'bg-amber-500 text-slate-950 shadow',
+    icon: Gem,
+  },
+  {
+    id: 'gomoku',
+    label: 'Gomoku',
+    badge: '2P Only',
+    activeClass: 'bg-violet-500 text-white shadow',
+    icon: CircleDot,
+  },
+  {
+    id: 'hex',
+    label: 'Hex',
+    badge: '2P Only',
+    activeClass: 'bg-rose-500 text-white shadow',
+    icon: Hexagon,
+  },
+];
 
 export const App: React.FC = () => {
   const { state: prefs, setSyncedState: setPrefs } = useSyncedState<AppPreferencesState>(
@@ -71,7 +137,7 @@ export const App: React.FC = () => {
 
       {/* Top Navigation Header */}
       <header className="relative z-20 border-b border-slate-800/80 bg-[#080b12]/85 backdrop-blur-xl sticky top-0">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 min-h-16 py-2 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 sm:gap-3">
           {/* Brand */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-slate-950 shadow-[0_0_20px_rgba(245,158,11,0.35)] shrink-0">
@@ -81,61 +147,43 @@ export const App: React.FC = () => {
               <h1 className="font-display text-sm sm:text-base font-extrabold tracking-wide text-white truncate">
                 GRANDMASTER <span className="text-amber-400">MIND ARENA</span>
               </h1>
-              <p className="text-[10px] sm:text-[11px] text-slate-400 hidden sm:block">
-                Official FIDE Chess &amp; 2-Player Strategy Mind Games
+              <p className="text-[10px] sm:text-[11px] text-slate-400 hidden xl:block">
+                FIDE Chess &amp; 2-Player Strategy Mind Games
               </p>
             </div>
           </div>
 
           {/* Game Switcher Tabs */}
-          <nav className="flex items-center gap-1 sm:gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-slate-800">
-            <button
-              onClick={() => setActiveGame('chess')}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeGame === 'chess'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-              }`}
-            >
-              <Crown className="w-3.5 h-3.5" />
-              <span>Real Chess</span>
-            </button>
-
-            <button
-              onClick={() => setActiveGame('quarto')}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeGame === 'quarto'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-              }`}
-            >
-              <Brain className="w-3.5 h-3.5" />
-              <span>Quarto</span>
-              <span className="hidden md:inline-block px-1.5 py-0.2 rounded text-[9px] uppercase bg-black/20">
-                2P Mind
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveGame('othello')}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeGame === 'othello'
-                  ? 'bg-emerald-500 text-slate-950 shadow'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-              }`}
-            >
-              <Grid2X2 className="w-3.5 h-3.5" />
-              <span>Othello</span>
-              <span className="hidden md:inline-block px-1.5 py-0.2 rounded text-[9px] uppercase bg-black/20">
-                2P Flip
-              </span>
-            </button>
+          <nav className="order-3 md:order-2 w-full md:w-auto flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800 overflow-x-auto">
+            {GAME_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeGame === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveGame(tab.id)}
+                  className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                    isActive
+                      ? tab.activeClass
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                  {tab.badge && (
+                    <span className="hidden lg:inline-block px-1.5 py-0.2 rounded text-[9px] uppercase bg-black/25">
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
 
           {/* Sync Status, Chat Room & Audio Toggle */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="order-2 md:order-3 flex items-center gap-2 shrink-0">
             <div
-              className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-medium text-emerald-300"
+              className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-medium text-emerald-300"
               title="Game progress & chat are saved in your browser and auto-refresh across all open tabs every 2 seconds"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -178,6 +226,9 @@ export const App: React.FC = () => {
         {activeGame === 'chess' && <ChessArena />}
         {activeGame === 'quarto' && <QuartoGame />}
         {activeGame === 'othello' && <OthelloGame />}
+        {activeGame === 'mancala' && <MancalaGame />}
+        {activeGame === 'gomoku' && <GomokuGame />}
+        {activeGame === 'hex' && <HexGame />}
       </main>
 
       {/* Live Synced Player Chat Room */}
